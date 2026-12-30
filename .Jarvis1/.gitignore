@@ -1,0 +1,6 @@
+# Made by setup.sh on your Mac
+/Jarvis.app/
+/.runtime/
+/auto-mode-on
+/jarvis.log
+__pycache__/
