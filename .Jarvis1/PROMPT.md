@@ -1,4 +1,4 @@
-The prompt shown in the video (https://www.instagram.com/reel/DhOh3o_SzhF/, 0:19 to 0:23), copied word for word. This folder is what it asks for.
+The prompt shown in the video (https://www.instagram.com/reel/DhOh3o_SzhF/, 0:19 to 0:23), copied word for word:
 
 > Build me a tiny Mac menu-bar app called Jarvis, in Python, in this folder.
 >
@@ -11,3 +11,16 @@ The prompt shown in the video (https://www.instagram.com/reel/DhOh3o_SzhF/, 0:19
 > Add nothing else. Then tell me how to open it.
 >
 > \* F19 is my key. Pick any key your keyboard has.
+
+How each Mac part was done on Windows:
+
+| Video (Mac) | This folder (Windows) |
+|---|---|
+| Menu-bar icon | Icon in the system tray, next to the clock |
+| Hold F19 | Hold Ctrl+Alt+J |
+| faster-whisper, small.en | The same |
+| `claude -p` in this folder | The same |
+| `say` command | The voice built into Windows |
+| Carbon `RegisterEventHotKey` | Windows `RegisterHotKey`, which also needs no special permission |
+| Check the key's real state, stop after 0.3 seconds | The same, with Windows `GetAsyncKeyState` |
+| Jarvis.app | A Jarvis shortcut. Windows has one microphone switch for all desktop apps, so there is no separate permission to own. |

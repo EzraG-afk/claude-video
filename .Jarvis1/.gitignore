@@ -1,6 +1,7 @@
-# Made by setup.sh on your Mac
-/Jarvis.app/
+# Made by setup.ps1 on your PC
 /.runtime/
-/auto-mode-on
+/Jarvis.lnk
+/jarvis.ico
 /jarvis.log
+/auto-mode-on
 __pycache__/
