@@ -1,6 +1,6 @@
 # Jarvis for Windows
 
-Hold a key, talk, let go, and Claude Code answers out loud. Based on [this reel](https://www.instagram.com/reel/DhOh3o_SzhF/), which builds it for a Mac. [PROMPT.md](PROMPT.md) has the reel's prompt and how each part was done on Windows.
+Tap a key, talk, and Claude Code answers out loud while an AI brain moves with the sound. Based on [this reel](https://www.instagram.com/reel/DhOh3o_SzhF/), which builds it for a Mac. [PROMPT.md](PROMPT.md) has the reel's prompt and how each part was done on Windows.
 
 You need Windows 11 (ARM or Intel/AMD), an internet connection, about 2 GB of free space, and a Claude account that includes Claude Code.
 
@@ -28,7 +28,7 @@ irm https://raw.githubusercontent.com/EzraG-afk/claude-video/claude/sharp-thomps
 
 **4. Start it.** Double-click **Jarvis** on your Desktop. No window opens. Look for a round icon at the bottom right of the screen, near the clock. If you don't see it, click the small **^** arrow there; you can drag the icon out next to the clock. It is gray while loading and orange when ready.
 
-**5. Say hello.** Hold **Ctrl+Alt+J**. When the icon turns red, say "What's in this folder?", then let go. Jarvis thinks (blue), then speaks (green). Pressing the keys again interrupts it.
+**5. Say hello.** Tap **Ctrl+Space**. When the glowing brain appears in blue, say "What's in this folder?" and stop talking. Jarvis notices the pause, thinks (orange), then speaks (gold). Tap again while talking to send right away, or while Jarvis is speaking to interrupt it.
 
 **6. Let it work on its own.** Right-click the icon and click **Auto mode**. Without it, Jarvis can answer questions, but most actions that need your approval are refused. With it, Claude Code decides which actions are safe to take without asking, including running commands and changing files. Leave it off until you are comfortable with that.
 
@@ -36,8 +36,9 @@ irm https://raw.githubusercontent.com/EzraG-afk/claude-video/claude/sharp-thomps
 
 ## Good to know
 
-- **Changing the keys:** open `.Jarvis1\jarvis.py` in Notepad, change the line `KEY = "ctrl+alt+j"`, save, then quit Jarvis (right-click its icon) and start it again.
-- **Changing the voice:** Jarvis uses the voice chosen in Control Panel > Speech Recognition > Text to Speech.
+- **Changing the keys:** open `.Jarvis1\jarvis.py` in Notepad, change the line `KEY = "ctrl+space"`, save, then quit Jarvis (right-click its icon) and start it again.
+- **If it cuts you off:** in the same file, raise `PAUSE_SECONDS`, the length of the pause that ends your turn.
+- **Changing the voice:** right-click the icon, open **Voice**, and pick one to hear it. The voices run on your PC. If they ever fail, Jarvis uses the plainer Windows voice.
 - **Memory:** Jarvis remembers the conversation until you quit it.
 - **Privacy:** your voice is turned into text on your PC. The text goes to Claude, like anything you type in Claude Code, and counts toward your plan's usage. `jarvis.log` keeps the text of the current run.
 - **Removing it:** quit Jarvis, delete the Desktop shortcut, and delete the `.Jarvis1` folder in your user folder.
@@ -47,7 +48,7 @@ irm https://raw.githubusercontent.com/EzraG-afk/claude-video/claude/sharp-thomps
 | What happens | What to do |
 |---|---|
 | It says it heard no sound at all | Open Settings > Privacy & security > Microphone. Turn on "Microphone access" and "Let desktop apps access your microphone". |
-| It says "I didn't catch that" | Wait for the red icon before talking, and check the input under Settings > System > Sound. |
+| It says "I didn't catch that" | Wait for the blue brain before talking, and check the input under Settings > System > Sound. |
 | A message says another app uses the keys | Jarvis may already be running, so check near the clock. Otherwise change the keys as described above. |
 | It can't find Claude Code, or Claude Code had a problem | Do steps 1 and 2 again. |
 | Anything else | Run `notepad "$env:USERPROFILE\.Jarvis1\jarvis.log"` in PowerShell to see the error. |

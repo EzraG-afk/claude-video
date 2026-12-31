@@ -28,17 +28,36 @@ def test_parse_key():
     jarvis.parse_key(jarvis.KEY)
 
 
-def test_hold_stops_only_after_key_is_up_for_the_full_delay():
-    hold = jarvis.Hold(0)
-    assert not hold.finished(5, True)
-    assert not hold.finished(5.2, False)
-    assert not hold.finished(5.25, True)  # a flicker does not end the recording
-    assert not hold.finished(5.5, False)
-    assert hold.finished(5.56, False)
+def test_pause_sends_after_you_go_quiet():
+    pause = jarvis.Pause(0)
+    assert not pause.finished(3, False)  # still waiting for the first word
+    assert not pause.finished(4, True)
+    assert not pause.finished(4 + jarvis.PAUSE_SECONDS - 0.1, False)
+    assert not pause.finished(5.5, True)  # carrying on restarts the wait
+    assert pause.finished(5.6 + jarvis.PAUSE_SECONDS, False)
+    assert pause.spoke
 
 
-def test_hold_never_records_forever():
-    assert jarvis.Hold(0).finished(jarvis.LONGEST_SECONDS, True)
+def test_listening_never_goes_on_forever():
+    silent = jarvis.Pause(0)
+    assert silent.finished(jarvis.GIVE_UP_SECONDS, False) and not silent.spoke
+    assert jarvis.Pause(0).finished(jarvis.LONGEST_SECONDS, True)
+
+
+def test_pieces_keep_every_word():
+    text = "Hi. Yes. This is a much longer first sentence. Is it? It is!\nDone."
+    parts = jarvis.pieces(text)
+    assert len(parts) > 1 and " ".join(parts).split() == text.split()
+    assert jarvis.pieces("") == []
+
+
+def test_voice_choice(monkeypatch, tmp_path):
+    monkeypatch.setattr(jarvis, "VOICE", tmp_path / "voice")
+    assert jarvis.chosen_voice() == "George"
+    jarvis.VOICE.write_text("Lewis", "utf-8")
+    assert jarvis.chosen_voice() == "Lewis"
+    jarvis.VOICE.write_text("nonsense", "utf-8")
+    assert jarvis.chosen_voice() == "George"
 
 
 def test_speakable_removes_markdown():
@@ -87,6 +106,20 @@ def test_nothing_heard_never_reaches_claude(brain):
     brain.answer(brain.interrupt(), SILENCE)
     assert not brain.calls
     assert "didn't catch" in brain.spoken[0] and "Microphone" in brain.spoken[1]
+
+
+def test_broken_voice_falls_back_to_windows(brain, monkeypatch):
+    monkeypatch.setattr(brain, "kokoro", object())
+    monkeypatch.setattr(brain, "say_naturally", lambda *_: 1 / 0)
+    brain.say(brain.interrupt(), "Hello.")
+    assert brain.spoken == ["Hello."]
+
+
+def test_silence_closes_quietly_but_speech_is_answered(brain, monkeypatch):
+    for spoke in (False, True):
+        monkeypatch.setattr(brain, "listen", lambda *_: (SOUND, spoke))
+        brain.converse(brain.interrupt(), threading.Event())
+        assert len(brain.calls) == spoke and brain.send_now is None
 
 
 @windows_only
