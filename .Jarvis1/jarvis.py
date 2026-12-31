@@ -80,7 +80,7 @@ class Brain:
 
     def load(self):
         from faster_whisper import WhisperModel
-        self.whisper = WhisperModel(str(MODEL), device="cpu", compute_type="int8")
+        self.whisper = WhisperModel(str(MODEL), device="cpu", compute_type="auto")
 
     def interrupt(self):
         """Drop whatever is in progress and return the new turn's number."""
@@ -265,6 +265,10 @@ def main():
 
 
 def load_microsoft_dlls():
+    # Smart App Control blocks the unsigned 'av' package. faster_whisper imports it only to
+    # decode audio files; Jarvis passes raw microphone samples, so an empty stand-in is enough.
+    import types
+    sys.modules.setdefault("av", types.ModuleType("av"))
     # Installed by the msvc-runtime package. Loading them by full path first means the
     # speech engine finds them even if this PC never had Microsoft's runtime installed.
     for name in ("msvcp140", "msvcp140_1", "vcomp140"):
