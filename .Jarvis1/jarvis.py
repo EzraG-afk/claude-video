@@ -11,10 +11,10 @@ import threading
 import time
 from pathlib import Path
 
-# The keys you tap to talk. Tap again to send right away, or to interrupt a reply.
+# Tap these keys to start talking, and again to stop and send. They also interrupt a reply.
 # Examples: "f19", "f9", "ctrl+alt+j", "ctrl+shift+space".
 KEY = "ctrl+space"
-PAUSE_SECONDS = 1.4     # send once you have been quiet this long; raise it if you get cut off
+PAUSE_SECONDS = 0       # 0 waits for your second tap; 1.4 would also send after 1.4 quiet seconds
 
 HOME = Path(__file__).resolve().parent
 MODEL = HOME / ".runtime" / "small.en"
@@ -23,7 +23,7 @@ VOICE = HOME / "voice"             # holds the name picked in the Voice menu
 VOICES = {"George": "bm_george", "Fable": "bm_fable", "Lewis": "bm_lewis"}  # all British
 AUTO_MODE = HOME / "auto-mode-on"  # exists while Auto mode is ticked in the menu
 RATE = 16000
-GIVE_UP_SECONDS = 7     # stop if nobody has said anything by now
+GIVE_UP_SECONDS = 20    # stop if nobody has said anything by now
 LONGEST_SECONDS = 120   # stop no matter what after this long
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 STYLE = (
@@ -60,7 +60,8 @@ class Pause:
             self.spoke, self.last_heard = True, now
         if now - self.started >= LONGEST_SECONDS:
             return True
-        return now - self.last_heard >= (PAUSE_SECONDS if self.spoke else GIVE_UP_SECONDS)
+        limit = PAUSE_SECONDS if self.spoke else GIVE_UP_SECONDS
+        return limit > 0 and now - self.last_heard >= limit
 
 
 def speakable(text):
@@ -110,6 +111,7 @@ class Brain:
         self.whisper = self.kokoro = self.detector = None
         self.kokoro_lock = threading.Lock()  # it can only work on one sentence at a time
         self.send_now = None  # set while listening; tapping the key again triggers it
+        self.dismissed = False
         self.level = 0.0      # how loud you or Jarvis are right now; moves the orb
 
     def load(self):
@@ -130,6 +132,12 @@ class Brain:
                                capture_output=True, creationflags=NO_WINDOW)
             self.process = None
             return self.turn
+
+    def dismiss(self):
+        """The screen was closed. Stop listening, but still answer what was said, out loud."""
+        self.dismissed = True
+        if self.send_now:
+            self.send_now.set()
 
     def run(self, turn, command, text="", env=None):
         with self.lock:
@@ -214,6 +222,7 @@ class Brain:
 
     def converse(self, turn, send_now):
         """Listen, then answer."""
+        self.dismissed = False
         try:
             self.show(turn, "Listening")
             audio, spoke = self.listen(turn, send_now)
@@ -223,13 +232,15 @@ class Brain:
         finally:
             if turn == self.turn:
                 self.send_now, self.level = None, 0.0
+        if turn != self.turn:
+            return  # cancelled
         if spoke or not audio.any():
             self.answer(turn, audio)
         else:
             self.show(turn, "Ready")  # nobody spoke, so close quietly
 
     def listen(self, turn, send_now):
-        """Record until you go quiet. Returns the sound and whether anyone spoke."""
+        """Record until the key is tapped again. Returns the sound and whether anyone spoke."""
         import numpy
         import sounddevice
         block = 512  # the size the speech detector works in
@@ -248,7 +259,7 @@ class Brain:
                 if pause.finished(time.monotonic(), talking) or sent:
                     break
         audio = numpy.concatenate(chunks) if chunks else numpy.zeros(1, "float32")
-        return audio, pause.spoke or send_now.is_set()
+        return audio, pause.spoke or (send_now.is_set() and not self.dismissed)
 
     def answer(self, turn, audio):
         try:
@@ -285,6 +296,10 @@ class Brain:
             answer = json.loads(out)
             reply = answer["result"]
         except (ValueError, KeyError, TypeError):
+            if self.session and "No conversation found" in err + out:
+                print("The earlier conversation is gone, so starting a new one.", flush=True)
+                self.session = None
+                return self.ask(turn, text)
             print("Error:", err.strip() or out.strip(), flush=True)
             return "Claude Code had a problem. The details are in jarvis dot log."
         if not answer.get("is_error"):
@@ -309,7 +324,7 @@ def talk_key_loop(brain, on_error):
         if message.message != 0x0312 or not brain.whisper:  # WM_HOTKEY
             continue
         if brain.send_now:
-            brain.send_now.set()  # still listening: send what was said so far
+            brain.send_now.set()  # second tap: stop listening and send
             continue
         turn = brain.interrupt()  # tapping the key also stops Jarvis talking
         brain.send_now = send_now = threading.Event()
@@ -378,7 +393,7 @@ def main():
         threading.Thread(target=talk_key_loop, args=(brain, fail), daemon=True).start()
 
     brain = Brain(show)
-    orb = Orb(lambda: brain.level)
+    orb = Orb(lambda: brain.level, brain.dismiss)
     icon = pystray.Icon("Jarvis", icons["Loading"], "Jarvis: loading", pystray.Menu(
         pystray.MenuItem(f"Tap {KEY} and talk", None, enabled=False),
         pystray.MenuItem("Voice", pystray.Menu(*map(voice_item, VOICES))),
@@ -401,6 +416,13 @@ def load_microsoft_dlls():
 
 
 if __name__ == "__main__":
+    # A second copy would only fight over the key and wipe the first one's log.
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    only_copy = kernel32.CreateMutexW(None, False, "Jarvis1")
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+        ctypes.windll.user32.MessageBoxW(None, f"Jarvis is already running. Tap {KEY} and talk.", "Jarvis", 0x40)
+        sys.exit()
     # pythonw has no console, so everything printed goes to the log.
     sys.stdout = sys.stderr = open(HOME / "jarvis.log", "w", buffering=1, encoding="utf-8")
     load_microsoft_dlls()

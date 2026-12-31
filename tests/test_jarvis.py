@@ -28,7 +28,14 @@ def test_parse_key():
     jarvis.parse_key(jarvis.KEY)
 
 
-def test_pause_sends_after_you_go_quiet():
+def test_waits_for_the_second_tap_however_long_you_pause():
+    pause = jarvis.Pause(0)
+    assert not pause.finished(2, True)
+    assert not pause.finished(100, False)
+
+
+def test_optional_pause_sends_after_you_go_quiet(monkeypatch):
+    monkeypatch.setattr(jarvis, "PAUSE_SECONDS", 1.4)
     pause = jarvis.Pause(0)
     assert not pause.finished(3, False)  # still waiting for the first word
     assert not pause.finished(4, True)
@@ -120,6 +127,37 @@ def test_silence_closes_quietly_but_speech_is_answered(brain, monkeypatch):
         monkeypatch.setattr(brain, "listen", lambda *_: (SOUND, spoke))
         brain.converse(brain.interrupt(), threading.Event())
         assert len(brain.calls) == spoke and brain.send_now is None
+
+
+def test_closing_the_screen_still_gets_an_answer(brain, monkeypatch):
+    def listen(turn, send_now):
+        brain.dismiss()
+        assert send_now.is_set()
+        return SOUND, True
+
+    monkeypatch.setattr(brain, "listen", listen)
+    brain.send_now = threading.Event()
+    brain.converse(brain.interrupt(), brain.send_now)
+    assert brain.spoken == ["Hello."]
+
+
+def test_cancelled_turn_never_reaches_claude(brain, monkeypatch):
+    monkeypatch.setattr(brain, "listen", lambda *_: (brain.interrupt() and SOUND, True))
+    brain.converse(brain.interrupt(), threading.Event())
+    assert not brain.calls and not brain.spoken
+
+
+def test_lost_conversation_starts_a_new_one(brain):
+    normal, brain.session = brain.run, "gone"
+
+    def run(turn, command, text="", env=None):
+        if "--resume" in command:
+            return "", "No conversation found with session ID: gone"
+        return normal(turn, command, text, env)
+
+    brain.run = run
+    brain.answer(brain.interrupt(), SOUND)
+    assert brain.spoken == ["Hello."] and brain.session == "abc"
 
 
 @windows_only

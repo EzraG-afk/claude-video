@@ -17,11 +17,11 @@ How each Mac part was done on Windows:
 | Video (Mac) | This folder (Windows) |
 |---|---|
 | Menu-bar icon | Icon in the system tray, next to the clock |
-| Hold F19 | Tap Ctrl+Space |
+| Hold F19 | Tap Ctrl+Space to start, and again to send |
 | faster-whisper, small.en | The same |
 | `claude -p` in this folder | The same |
 | `say` command | Kokoro, a natural voice that runs on the PC |
 | Carbon `RegisterEventHotKey` | Windows `RegisterHotKey`, which also needs no special permission |
-| Check the key's real state, stop after 0.3 seconds | A speech detector stops after a pause, 7 seconds of nobody talking, or 2 minutes at most |
-| Not in the video | A floating AI brain that moves with the sound ([orb.py](orb.py)) |
+| Check the key's real state, stop after 0.3 seconds | It stops on the second tap, after 20 seconds if nobody talks, or after 2 minutes at most |
+| Not in the video | A full screen with an AI brain that moves with the sound ([orb.py](orb.py)) |
 | Jarvis.app | A Jarvis shortcut. Windows has one microphone switch for all desktop apps, so there is no separate permission to own. |
