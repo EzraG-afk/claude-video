@@ -1,7 +1,8 @@
-"""Jarvis: hold a key, talk, let go, and Claude Code answers out loud. For Windows."""
+"""Jarvis: tap a key, talk, and Claude Code answers out loud. For Windows."""
 import ctypes
 import json
 import os
+import queue
 import re
 import shutil
 import subprocess
@@ -10,15 +11,19 @@ import threading
 import time
 from pathlib import Path
 
-# The keys you hold to talk. The video uses "f19", which most keyboards lack.
+# Tap these keys to start talking, and again to stop and send. They also interrupt a reply.
 # Examples: "f19", "f9", "ctrl+alt+j", "ctrl+shift+space".
-KEY = "ctrl+alt+j"
+KEY = "ctrl+space"
+PAUSE_SECONDS = 0       # 0 waits for your second tap; 1.4 would also send after 1.4 quiet seconds
 
 HOME = Path(__file__).resolve().parent
 MODEL = HOME / ".runtime" / "small.en"
+SPEECH = HOME / ".runtime" / "voice"
+VOICE = HOME / "voice"             # holds the name picked in the Voice menu
+VOICES = {"George": "bm_george", "Fable": "bm_fable", "Lewis": "bm_lewis"}  # all British
 AUTO_MODE = HOME / "auto-mode-on"  # exists while Auto mode is ticked in the menu
 RATE = 16000
-RELEASE_SECONDS = 0.3   # stop once the key has been up this long
+GIVE_UP_SECONDS = 20    # stop if nobody has said anything by now
 LONGEST_SECONDS = 120   # stop no matter what after this long
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 STYLE = (
@@ -43,23 +48,50 @@ def parse_key(text):
     return KEYCODES[key], sum(MODIFIERS[m] for m in set(mods))
 
 
-class Hold:
-    """Decides when the talk key has really been let go."""
+class Pause:
+    """Decides when you have finished talking."""
 
     def __init__(self, now):
-        self.started = self.last_down = now
+        self.started = self.last_heard = now
+        self.spoke = False
 
-    def finished(self, now, key_is_down):
-        if key_is_down:
-            self.last_down = now
-        return (now - self.last_down >= RELEASE_SECONDS
-                or now - self.started >= LONGEST_SECONDS)
+    def finished(self, now, talking):
+        if talking:
+            self.spoke, self.last_heard = True, now
+        if now - self.started >= LONGEST_SECONDS:
+            return True
+        limit = PAUSE_SECONDS if self.spoke else GIVE_UP_SECONDS
+        return limit > 0 and now - self.last_heard >= limit
 
 
 def speakable(text):
     text = re.sub(r"```.*?```", " ", text, flags=re.S)
     text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
     return re.sub(r"[*_`#>|]", "", text).strip()
+
+
+def pieces(text):
+    """Split a reply into sentences, so the first can play while the rest are made."""
+    parts = []
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+        if parts and len(parts[-1]) < 25:
+            parts[-1] += " " + sentence
+        elif sentence.strip():
+            parts.append(sentence)
+    return parts
+
+
+def loudness(sound):
+    """How loud a short piece of sound is, from 0 to about 1."""
+    return min(1.0, float((sound ** 2).mean()) ** 0.5 * 6)
+
+
+def chosen_voice():
+    try:
+        name = VOICE.read_text("utf-8").strip()
+    except OSError:
+        name = ""
+    return name if name in VOICES else "George"
 
 
 def find_claude():
@@ -76,11 +108,19 @@ class Brain:
         self.turn = 0
         self.process = None
         self.session = None
-        self.whisper = None
+        self.whisper = self.kokoro = self.detector = None
+        self.kokoro_lock = threading.Lock()  # it can only work on one sentence at a time
+        self.send_now = None  # set while listening; tapping the key again triggers it
+        self.dismissed = False
+        self.level = 0.0      # how loud you or Jarvis are right now; moves the orb
 
     def load(self):
         from faster_whisper import WhisperModel
-        self.whisper = WhisperModel(str(MODEL), device="cpu", compute_type="int8")
+        from faster_whisper.vad import get_vad_model
+        from kokoro_onnx import Kokoro
+        self.detector = get_vad_model()
+        self.kokoro = Kokoro(str(SPEECH / "kokoro.onnx"), str(SPEECH / "voices.bin"))
+        self.whisper = WhisperModel(str(MODEL), device="cpu", compute_type="auto")
 
     def interrupt(self):
         """Drop whatever is in progress and return the new turn's number."""
@@ -92,6 +132,12 @@ class Brain:
                                capture_output=True, creationflags=NO_WINDOW)
             self.process = None
             return self.turn
+
+    def dismiss(self):
+        """The screen was closed. Stop listening, but still answer what was said, out loud."""
+        self.dismissed = True
+        if self.send_now:
+            self.send_now.set()
 
     def run(self, turn, command, text="", env=None):
         with self.lock:
@@ -109,7 +155,59 @@ class Brain:
             self.on_status(status)
 
     def say(self, turn, text):
-        """Speak with the voice built into Windows."""
+        text = speakable(text)
+        try:
+            if self.kokoro:
+                return self.say_naturally(turn, text)
+        except Exception as error:
+            print("Voice error:", repr(error), flush=True)
+        finally:
+            if turn == self.turn:
+                self.level = 0.0
+        self.say_with_windows(turn, text)
+
+    def say_naturally(self, turn, text):
+        import sounddevice
+        voice, ready = VOICES[chosen_voice()], queue.Queue()
+
+        def make():
+            try:
+                for piece in pieces(text):
+                    with self.kokoro_lock:
+                        if turn != self.turn:
+                            break
+                        ready.put(self.kokoro.create(piece, voice=voice, speed=1.0, lang="en-gb"))
+                ready.put(None)
+            except Exception as error:
+                ready.put(error)
+
+        threading.Thread(target=make, daemon=True).start()
+        stream = None
+        try:
+            while (made := ready.get()) is not None:
+                if isinstance(made, Exception):
+                    raise made
+                sound, rate = made
+                if stream is None:
+                    stream = sounddevice.OutputStream(samplerate=rate, channels=1, dtype="float32")
+                    stream.start()
+                    self.show(turn, "Speaking")
+                for start in range(0, len(sound), rate // 25):
+                    if turn != self.turn:
+                        stream.abort()  # go quiet at once
+                        return
+                    part = sound[start:start + rate // 25].astype("float32")
+                    self.level = loudness(part)
+                    stream.write(part.reshape(-1, 1).copy())
+            if stream:
+                stream.stop()  # waits for the last words
+        finally:
+            if stream:
+                stream.close()
+        self.show(turn, "Ready")
+
+    def say_with_windows(self, turn, text):
+        """The backup: the plainer voice built into Windows."""
         self.show(turn, "Speaking")
         powershell = (Path(os.environ.get("SystemRoot", r"C:\Windows"))
                       / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
@@ -117,10 +215,51 @@ class Brain:
         # 16 means "plain text, not XML".
         script = "[void](New-Object -ComObject SAPI.SpVoice).Speak($env:JARVIS_SAY, 16)"
         result = self.run(turn, [str(powershell), "-NoProfile", "-Command", script],
-                          env={"JARVIS_SAY": speakable(text)[:30000]})
+                          env={"JARVIS_SAY": text[:30000]})
         if result and result[1].strip():
             print("Speech error:", result[1].strip(), flush=True)
         self.show(turn, "Ready")
+
+    def converse(self, turn, send_now):
+        """Listen, then answer."""
+        self.dismissed = False
+        try:
+            self.show(turn, "Listening")
+            audio, spoke = self.listen(turn, send_now)
+        except Exception as error:
+            print("Microphone error:", repr(error), flush=True)
+            return self.say(turn, "I couldn't open the microphone.")
+        finally:
+            if turn == self.turn:
+                self.send_now, self.level = None, 0.0
+        if turn != self.turn:
+            return  # cancelled
+        if spoke or not audio.any():
+            self.answer(turn, audio)
+        else:
+            self.show(turn, "Ready")  # nobody spoke, so close quietly
+
+    def listen(self, turn, send_now):
+        """Record until the key is tapped again. Returns the sound and whether anyone spoke."""
+        import numpy
+        import sounddevice
+        block = 512  # the size the speech detector works in
+        chunks = []
+        with sounddevice.InputStream(samplerate=RATE, channels=1, dtype="float32", blocksize=block,
+                                     callback=lambda data, *_: chunks.append(data[:, 0].copy())):
+            pause = Pause(time.monotonic())
+            while turn == self.turn:
+                sent = send_now.wait(0.05)
+                recent = chunks[-32:]  # about the last second
+                talking = False
+                if recent:
+                    self.level = loudness(recent[-1])
+                    chance = self.detector(numpy.concatenate(recent))
+                    talking = float(chance.reshape(-1)[-4:].max()) > 0.5
+                if pause.finished(time.monotonic(), talking) or sent:
+                    break
+        audio = numpy.concatenate(chunks) if chunks else numpy.zeros(1, "float32")
+        return audio, pause.spoke or (send_now.is_set() and not self.dismissed)
 
     def answer(self, turn, audio):
         try:
@@ -157,6 +296,10 @@ class Brain:
             answer = json.loads(out)
             reply = answer["result"]
         except (ValueError, KeyError, TypeError):
+            if self.session and "No conversation found" in err + out:
+                print("The earlier conversation is gone, so starting a new one.", flush=True)
+                self.session = None
+                return self.ask(turn, text)
             print("Error:", err.strip() or out.strip(), flush=True)
             return "Claude Code had a problem. The details are in jarvis dot log."
         if not answer.get("is_error"):
@@ -164,24 +307,10 @@ class Brain:
         return reply
 
 
-def record(key_is_down):
-    """Record from the microphone until the key is let go."""
-    import numpy
-    import sounddevice
-    chunks = []
-    with sounddevice.InputStream(samplerate=RATE, channels=1, dtype="float32",
-                                 callback=lambda data, *_: chunks.append(data[:, 0].copy())):
-        hold = Hold(time.monotonic())
-        while not hold.finished(time.monotonic(), key_is_down()):
-            time.sleep(0.02)
-    return numpy.concatenate(chunks) if chunks else numpy.zeros(1, "float32")
-
-
 def talk_key_loop(brain, on_error):
     """Wait for the hot key. Windows delivers it to the thread that registered it."""
     from ctypes import wintypes
     user32 = ctypes.WinDLL("user32", use_last_error=True)
-    user32.GetAsyncKeyState.restype = ctypes.c_short
     try:
         code, modifiers = parse_key(KEY)
     except ValueError as error:
@@ -194,19 +323,15 @@ def talk_key_loop(brain, on_error):
     while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
         if message.message != 0x0312 or not brain.whisper:  # WM_HOTKEY
             continue
-        turn = brain.interrupt()  # pressing the key also stops Jarvis talking
-        try:
-            brain.on_status("Recording")
-            audio = record(lambda: user32.GetAsyncKeyState(code) & 0x8000)
-        except Exception as error:
-            print("Microphone error:", repr(error), flush=True)
-            threading.Thread(target=brain.say, daemon=True,
-                             args=(turn, "I couldn't open the microphone.")).start()
+        if brain.send_now:
+            brain.send_now.set()  # second tap: stop listening and send
             continue
-        threading.Thread(target=brain.answer, args=(turn, audio), daemon=True).start()
+        turn = brain.interrupt()  # tapping the key also stops Jarvis talking
+        brain.send_now = send_now = threading.Event()
+        threading.Thread(target=brain.converse, args=(turn, send_now), daemon=True).start()
 
 
-COLORS = {"Loading": "#7d8590", "Ready": "#ff7a3d", "Recording": "#e5344a",
+COLORS = {"Loading": "#7d8590", "Ready": "#ff7a3d", "Listening": "#e5344a",
           "Thinking": "#3b82f6", "Speaking": "#22a565"}
 
 
@@ -223,11 +348,13 @@ def draw(status):
 
 def main():
     import pystray
+    from orb import Orb
     icons = {status: draw(status) for status in COLORS}
 
     def show(status):
+        orb.show(status)
         icon.icon = icons[status]
-        icon.title = f"Jarvis: hold {KEY} and talk" if status == "Ready" else f"Jarvis: {status.lower()}"
+        icon.title = f"Jarvis: tap {KEY} and talk" if status == "Ready" else f"Jarvis: {status.lower()}"
 
     def fail(message):
         print("Error:", message, flush=True)
@@ -239,6 +366,15 @@ def main():
             AUTO_MODE.unlink()
         else:
             AUTO_MODE.touch()
+
+    def voice_item(name):
+        def pick(*_):
+            VOICE.write_text(name, "utf-8")
+            if brain.whisper:  # let you hear it
+                turn, brain.send_now = brain.interrupt(), None
+                threading.Thread(target=brain.say, daemon=True,
+                                 args=(turn, "Hello, I'm Jarvis. This is how I sound now.")).start()
+        return pystray.MenuItem(name, pick, radio=True, checked=lambda _item: chosen_voice() == name)
 
     def quit_jarvis(*_):
         brain.interrupt()
@@ -257,14 +393,20 @@ def main():
         threading.Thread(target=talk_key_loop, args=(brain, fail), daemon=True).start()
 
     brain = Brain(show)
+    orb = Orb(lambda: brain.level, brain.dismiss)
     icon = pystray.Icon("Jarvis", icons["Loading"], "Jarvis: loading", pystray.Menu(
-        pystray.MenuItem(f"Hold {KEY} and talk", None, enabled=False),
+        pystray.MenuItem(f"Tap {KEY} and talk", None, enabled=False),
+        pystray.MenuItem("Voice", pystray.Menu(*map(voice_item, VOICES))),
         pystray.MenuItem("Auto mode", toggle_auto, checked=lambda _item: AUTO_MODE.exists()),
         pystray.MenuItem("Quit Jarvis", quit_jarvis)))
     icon.run(setup=started)
 
 
 def load_microsoft_dlls():
+    # Smart App Control blocks the unsigned 'av' package. faster_whisper imports it only to
+    # decode audio files; Jarvis passes raw microphone samples, so an empty stand-in is enough.
+    import types
+    sys.modules.setdefault("av", types.ModuleType("av"))
     # Installed by the msvc-runtime package. Loading them by full path first means the
     # speech engine finds them even if this PC never had Microsoft's runtime installed.
     for name in ("msvcp140", "msvcp140_1", "vcomp140"):
@@ -274,6 +416,13 @@ def load_microsoft_dlls():
 
 
 if __name__ == "__main__":
+    # A second copy would only fight over the key and wipe the first one's log.
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    only_copy = kernel32.CreateMutexW(None, False, "Jarvis1")
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+        ctypes.windll.user32.MessageBoxW(None, f"Jarvis is already running. Tap {KEY} and talk.", "Jarvis", 0x40)
+        sys.exit()
     # pythonw has no console, so everything printed goes to the log.
     sys.stdout = sys.stderr = open(HOME / "jarvis.log", "w", buffering=1, encoding="utf-8")
     load_microsoft_dlls()
