@@ -19,7 +19,7 @@
 
     Write-Host "1/4  Getting Jarvis and Python ($arch)..."
     New-Item -ItemType Directory -Force $runtime | Out-Null
-    foreach ($file in 'jarvis.py', 'requirements.txt', 'README.md', 'PROMPT.md') {
+    foreach ($file in 'jarvis.py', 'requirements.txt', 'README.md', 'PROMPT.md', '.gitignore') {
         Invoke-WebRequest -UseBasicParsing "$source/$file" -OutFile (Join-Path $folder $file)
     }
     $uv = Join-Path $runtime 'uv.exe'

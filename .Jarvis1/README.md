@@ -42,6 +42,31 @@ irm https://raw.githubusercontent.com/EzraG-afk/claude-video/claude/sharp-thomps
 - **Privacy:** your voice is turned into text on your PC. The text goes to Claude, like anything you type in Claude Code, and counts toward your plan's usage. `jarvis.log` keeps the text of the current run.
 - **Removing it:** quit Jarvis, delete the Desktop shortcut, and delete the `.Jarvis1` folder in your user folder.
 
+## Give Jarvis its own local branch (optional)
+
+This saves versions of Jarvis on your PC only, so you can undo changes. It never uploads anything.
+
+Install Git, then close PowerShell and open it again:
+
+```powershell
+winget install --id Git.Git -e
+```
+
+Create the branch, called `jarvis`, and save the first version:
+
+```powershell
+cd "$env:USERPROFILE\.Jarvis1"
+git init -b jarvis
+git config user.name "Me"
+git config user.email "me@localhost"
+git add .
+git commit -m "My Jarvis"
+```
+
+Later, run these from the same folder. To save a new version: `git add .` and then `git commit -m "What I changed"`. To throw away changes since the last save: `git restore .`
+
+Running the install command again replaces `jarvis.py`, so save a version first if you have changed it.
+
 ## If something goes wrong
 
 | What happens | What to do |
